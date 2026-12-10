@@ -25,7 +25,7 @@ func (c *UpdateCheckCmd) Run(globals *Globals) error {
 	}
 
 	// Use format from globals (table, json, markdown)
-	return update.DisplayUpdate(info, version.BinaryName, globals.Format)
+	return update.DisplayUpdate(info, version.BinaryName, globals.Format, checker.Config.InstallCommand)
 }
 
 // AutoUpdateCheck performs a background update check (for use at startup)
