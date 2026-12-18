@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -14,13 +16,14 @@ import (
 
 // RateCmd handles the rate command
 type RateCmd struct {
-	FromPostal  string `required:"" help:"Origin postal code" flag:"from"`
-	ToPostal    string `required:"" help:"Destination postal code" flag:"to"`
+	FromPostal  string `required:"" help:"Origin postal code" name:"from" aliases:"from-postal"`
+	ToPostal    string `required:"" help:"Destination postal code" name:"to" aliases:"to-postal"`
 	Weight      string `required:"" help:"Package weight" flag:"weight"`
 	CountryFrom string `help:"Origin country code (2 letters)" flag:"country-from" default:"US"`
 	CountryTo   string `help:"Destination country code (2 letters)" flag:"country-to" default:"US"`
 	WeightUnit  string `help:"Weight unit: LBS or KGS" flag:"weight-unit" default:"LBS" enum:"LBS,KGS"`
 	Service     string `help:"Service code filter (optional)" flag:"service"`
+	Compare     bool   `help:"Compare rates for available UPS services using the Shop operation" flag:"compare"`
 	Shipper     string `help:"Shipper postal code (defaults to --from)" flag:"shipper"`
 	Format      string `help:"Output format (overrides global)" kong:"-"`
 	Raw         bool   `help:"Output raw JSON response" flag:"raw"`
@@ -37,8 +40,13 @@ func (c *RateCmd) Run(globals *Globals) error {
 		flags := config.Flags{
 			ConfigFile: globals.ConfigFile,
 			APIURL:     globals.APIURL,
+			Timeout:    globals.Timeout,
+			NoCache:    globals.NoCache,
+			CacheDir:   globals.CacheDir,
+			CacheTTL:   globals.CacheTTL,
 			Verbose:    globals.Verbose,
 			Debug:      globals.Debug,
+			Format:     globals.Format,
 		}
 		cfg, err := config.Load(flags)
 		if err != nil {
@@ -62,9 +70,13 @@ func (c *RateCmd) Run(globals *Globals) error {
 	)
 
 	// Create API client
+	timeout := globals.Config.API.Timeout
+	if timeout <= 0 {
+		timeout = 30
+	}
 	client := api.NewClient(api.ClientOptions{
 		BaseURL: upsConfig.BaseURL,
-		Timeout: 30,
+		Timeout: timeout,
 		Verbose: globals.Verbose,
 		Debug:   globals.Debug,
 	})
@@ -101,17 +113,31 @@ func (c *RateCmd) Run(globals *Globals) error {
 	}
 
 	if c.Raw {
-		body, err := client.RateRaw(ctx, req, locale)
+		var body []byte
+		var err error
+		if c.Compare {
+			body, err = client.CompareRatesRaw(ctx, req, locale)
+		} else {
+			body, err = client.RateRaw(ctx, req, locale)
+		}
 		if err != nil {
 			return fmt.Errorf("rate request failed: %w", err)
 		}
-		_, _ = fmt.Fprintln(os.Stdout, string(body))
-		return nil
+		_, err = fmt.Fprintln(os.Stdout, string(body))
+		return err
 	}
 
-	response, err := client.Rate(ctx, req, locale)
+	var response *api.RateResponse
+	if c.Compare {
+		response, err = client.CompareRates(ctx, req, locale)
+	} else {
+		response, err = client.Rate(ctx, req, locale)
+	}
 	if err != nil {
 		return fmt.Errorf("rate request failed: %w", err)
+	}
+	if c.Compare {
+		sortRatesByCost(response)
 	}
 
 	// Format output
@@ -131,16 +157,16 @@ func (c *RateCmd) validate() error {
 	if err != nil {
 		return fmt.Errorf("invalid weight: %s (must be a number)", c.Weight)
 	}
-	if weight <= 0 {
+	if math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
 		return fmt.Errorf("weight must be greater than 0")
 	}
 
 	// Validate postal codes are non-empty
-	if strings.TrimSpace(c.FromPostal) == "" {
-		return fmt.Errorf("origin postal code cannot be empty")
+	if err := validatePostalCode(c.FromPostal, "origin"); err != nil {
+		return err
 	}
-	if strings.TrimSpace(c.ToPostal) == "" {
-		return fmt.Errorf("destination postal code cannot be empty")
+	if err := validatePostalCode(c.ToPostal, "destination"); err != nil {
+		return err
 	}
 
 	// Validate country codes are 2 letters
@@ -162,6 +188,16 @@ func (c *RateCmd) validate() error {
 	if c.Service != "" && strings.TrimSpace(c.Service) == "" {
 		return fmt.Errorf("service code cannot be empty if provided")
 	}
+	if c.Service != "" {
+		for _, r := range c.Service {
+			if r < '0' || r > '9' {
+				return fmt.Errorf("invalid service code: %q (must contain only digits)", c.Service)
+			}
+		}
+	}
+	if c.Compare && c.Service != "" {
+		return fmt.Errorf("--compare cannot be combined with --service; comparison requests all available UPS services")
+	}
 
 	return nil
 }
@@ -171,10 +207,53 @@ func isValidCountryCode(code string) bool {
 	if len(code) != 2 {
 		return false
 	}
-	for _, r := range code {
-		if !unicode.IsLetter(r) {
-			return false
+	for i := 0; i < len(code); i++ {
+		if (code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= 'a' && code[i] <= 'z') {
+			continue
 		}
+		return false
 	}
 	return true
+}
+
+func validatePostalCode(postal, label string) error {
+	postal = strings.TrimSpace(postal)
+	if postal == "" {
+		return fmt.Errorf("%s postal code cannot be empty", label)
+	}
+	if len(postal) > 16 {
+		return fmt.Errorf("invalid %s postal code: maximum length is 16 characters", label)
+	}
+	for _, r := range postal {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("invalid %s postal code: control characters are not allowed", label)
+		}
+	}
+	return nil
+}
+
+func rateAmount(shipment api.RatedShipment) (float64, bool) {
+	value := shipment.TotalCharges.MonetaryValue
+	if shipment.NegotiatedRateCharges != nil && shipment.NegotiatedRateCharges.TotalCharge.MonetaryValue != "" {
+		value = shipment.NegotiatedRateCharges.TotalCharge.MonetaryValue
+	}
+	if value == "" && len(shipment.RatedShipmentDetails) > 0 {
+		value = shipment.RatedShipmentDetails[0].TotalCharges.MonetaryValue
+	}
+	amount, err := strconv.ParseFloat(value, 64)
+	return amount, err == nil && !math.IsNaN(amount) && !math.IsInf(amount, 0)
+}
+
+func sortRatesByCost(response *api.RateResponse) {
+	if response == nil {
+		return
+	}
+	sort.SliceStable(response.RateResponse.RatedShipment, func(i, j int) bool {
+		left, leftOK := rateAmount(response.RateResponse.RatedShipment[i])
+		right, rightOK := rateAmount(response.RateResponse.RatedShipment[j])
+		if leftOK != rightOK {
+			return leftOK
+		}
+		return leftOK && left < right
+	})
 }

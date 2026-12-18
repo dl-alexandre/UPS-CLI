@@ -208,6 +208,125 @@ func (p *Printer) PrintTracking(tracking *api.TrackingResponse, format string) e
 	}
 }
 
+// PrintTrackingResults formats a bulk tracking response as one output document.
+func (p *Printer) PrintTrackingResults(results []api.TrackingResult, format string) error {
+	if format == "" {
+		format = p.format
+	}
+	switch format {
+	case "json":
+		return p.printJSON(results)
+	case "markdown":
+		if _, err := fmt.Fprintln(os.Stdout, "# Tracking Results"); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout); err != nil {
+			return err
+		}
+		for _, result := range results {
+			if result.Error != "" {
+				if _, err := fmt.Fprintf(os.Stdout, "- **%s:** Error: %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := fmt.Fprintf(os.Stdout, "- **%s:** %s\n", result.TrackingNumber, result.Tracking.StatusDesc); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "table":
+		tbl := table.New("Tracking Number", "Status", "Service", "Exceptions", "Error").WithWriter(os.Stdout)
+		for _, result := range results {
+			if result.Error != "" {
+				tbl.AddRow(result.TrackingNumber, "", "", "", result.Error)
+				continue
+			}
+			tracking := result.Tracking
+			service := tracking.ServiceDesc
+			if service == "" {
+				service = tracking.Service
+			}
+			tbl.AddRow(tracking.TrackingNumber, tracking.StatusDesc, service, len(tracking.ExceptionEvents), "")
+		}
+		tbl.Print()
+		return nil
+	default:
+		return fmt.Errorf("unsupported format: %s", format)
+	}
+}
+
+// PrintExceptionReport prints tracking lookup results and their delivery
+// exception activities. Keeping lookup failures in the report makes partial
+// bulk runs machine-readable.
+func (p *Printer) PrintExceptionReport(results []api.TrackingResult, exceptions []api.DeliveryException, format string) error {
+	if format == "" {
+		format = p.format
+	}
+	switch format {
+	case "json":
+		return p.printJSON(struct {
+			Results    []api.TrackingResult    `json:"results"`
+			Exceptions []api.DeliveryException `json:"exceptions"`
+		}{Results: results, Exceptions: exceptions})
+	case "markdown":
+		if _, err := fmt.Fprintln(os.Stdout, "# Delivery Exceptions"); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout); err != nil {
+			return err
+		}
+		if len(exceptions) == 0 {
+			if _, err := fmt.Fprintln(os.Stdout, "No delivery exception activities found."); err != nil {
+				return err
+			}
+		}
+		for _, exception := range exceptions {
+			if _, err := fmt.Fprintf(os.Stdout, "- **%s** — %s: %s", exception.TrackingNumber, formatTrackingTime(exception.Event.Timestamp), exception.Event.Description); err != nil {
+				return err
+			}
+			if exception.Event.Location != "" {
+				if _, err := fmt.Fprintf(os.Stdout, " (%s)", exception.Event.Location); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(os.Stdout); err != nil {
+				return err
+			}
+		}
+		for _, result := range results {
+			if result.Error != "" {
+				if _, err := fmt.Fprintf(os.Stdout, "- **%s lookup failed:** %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case "table":
+		if len(exceptions) == 0 {
+			if _, err := fmt.Fprintln(os.Stdout, "No delivery exception activities found."); err != nil {
+				return err
+			}
+		} else {
+			tbl := table.New("Tracking Number", "Date/Time", "Code", "Exception", "Location").WithWriter(os.Stdout)
+			for _, exception := range exceptions {
+				tbl.AddRow(exception.TrackingNumber, formatTrackingTime(exception.Event.Timestamp), exception.Event.Code, exception.Event.Description, exception.Event.Location)
+			}
+			tbl.Print()
+		}
+		for _, result := range results {
+			if result.Error != "" {
+				if _, err := fmt.Fprintf(os.Stdout, "Tracking %s failed: %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported format: %s", format)
+	}
+}
+
 // printTrackingTable prints tracking info as a formatted table
 func (p *Printer) printTrackingTable(tracking *api.TrackingResponse) error {
 	// Main tracking info
@@ -417,12 +536,13 @@ func (p *Printer) printRateTable(rate *api.RateResponse) error {
 		if shipment.GuaranteedDelivery != nil {
 			days = shipment.GuaranteedDelivery.BusinessDaysInTransit
 		}
+		charges := rateCharges(shipment)
 
 		tbl.AddRow(
 			shipment.Service.Description,
 			days,
-			shipment.TotalCharges.MonetaryValue,
-			shipment.TotalCharges.CurrencyCode,
+			charges.MonetaryValue,
+			charges.CurrencyCode,
 		)
 	}
 
@@ -443,9 +563,10 @@ func (p *Printer) printRateMarkdown(rate *api.RateResponse) error {
 	fmt.Println()
 
 	for _, shipment := range rate.RateResponse.RatedShipment {
+		charges := rateCharges(shipment)
 		fmt.Printf("## %s\n\n", shipment.Service.Description)
 		fmt.Printf("- **Service Code:** %s\n", shipment.Service.Code)
-		fmt.Printf("- **Total:** %s %s\n", shipment.TotalCharges.MonetaryValue, shipment.TotalCharges.CurrencyCode)
+		fmt.Printf("- **Total:** %s %s\n", charges.MonetaryValue, charges.CurrencyCode)
 
 		if shipment.GuaranteedDelivery != nil {
 			if shipment.GuaranteedDelivery.BusinessDaysInTransit != "" {
@@ -460,6 +581,19 @@ func (p *Printer) printRateMarkdown(rate *api.RateResponse) error {
 	}
 
 	return nil
+}
+
+func rateCharges(shipment api.RatedShipment) api.TotalCharges {
+	if shipment.NegotiatedRateCharges != nil && shipment.NegotiatedRateCharges.TotalCharge.MonetaryValue != "" {
+		return shipment.NegotiatedRateCharges.TotalCharge
+	}
+	if shipment.TotalCharges.MonetaryValue != "" {
+		return shipment.TotalCharges
+	}
+	if len(shipment.RatedShipmentDetails) > 0 {
+		return shipment.RatedShipmentDetails[0].TotalCharges
+	}
+	return shipment.TotalCharges
 }
 
 // PrintShipmentValidation prints shipment validation results

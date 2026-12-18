@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,6 +26,19 @@ func TestItem_Validation(t *testing.T) {
 
 	if item.Name == "" {
 		t.Error("Name should not be empty")
+	}
+}
+
+func TestGenericClientMethodsFailClearlyWhenClientIsNil(t *testing.T) {
+	var client *Client
+	if _, err := client.List(context.Background(), 10, 0); err == nil || !strings.Contains(err.Error(), "not initialized") {
+		t.Fatalf("List() error = %v, want nil-client error", err)
+	}
+	if _, err := client.Get(context.Background(), "id"); err == nil || !strings.Contains(err.Error(), "not initialized") {
+		t.Fatalf("Get() error = %v, want nil-client error", err)
+	}
+	if _, err := client.Search(context.Background(), "query", 10); err == nil || !strings.Contains(err.Error(), "not initialized") {
+		t.Fatalf("Search() error = %v, want nil-client error", err)
 	}
 }
 

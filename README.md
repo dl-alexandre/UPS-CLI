@@ -1,228 +1,108 @@
-# ups
+# UPS CLI
 
-CLI for UPS APIs (Tracking, Rating, Shipping)
+Command-line access to UPS tracking, rating, and shipping APIs.
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/dl-alexandre/cli-template)](https://goreportcard.com/report/github.com/dl-alexandre/cli-template)
-[![Go Reference](https://pkg.go.dev/badge/github.com/dl-alexandre/cli-template.svg)](https://pkg.go.dev/github.com/dl-alexandre/cli-template)
-[![Release](https://img.shields.io/github/v/release/dl-alexandre/cli-template)](https://github.com/dl-alexandre/cli-template/releases)
-[![License](https://img.shields.io/github/license/dl-alexandre/cli-template)](LICENSE)
-
-## Features
-
-- **Modern CLI Framework**: Built with [Kong](https://github.com/alecthomas/kong) for declarative, struct-based command definition
-- **Multiple Output Formats**: Support for table, JSON, and markdown output
-- **Configuration Management**: Flexible configuration via files, environment variables, and flags
-- **Caching Layer**: Built-in file-based caching with TTL support
-- **Cross-Platform**: Builds for Linux, macOS, and Windows (AMD64 and ARM64)
-- **Shell Completions**: Bash, Zsh, Fish, and PowerShell completion support
-- **Release Automation**: GoReleaser configuration for automated releases
+[![Go Report Card](https://goreportcard.com/badge/github.com/dl-alexandre/UPS-CLI)](https://goreportcard.com/report/github.com/dl-alexandre/UPS-CLI)
+[![Go Reference](https://pkg.go.dev/badge/github.com/dl-alexandre/UPS-CLI.svg)](https://pkg.go.dev/github.com/dl-alexandre/UPS-CLI)
+[![Release](https://img.shields.io/github/v/release/dl-alexandre/UPS-CLI)](https://github.com/dl-alexandre/UPS-CLI/releases)
+[![License](https://img.shields.io/github/license/dl-alexandre/UPS-CLI)](LICENSE)
 
 ## Installation
 
-### Homebrew (macOS/Linux)
+### Homebrew
 
 ```bash
-brew tap dl-alexandre/ups
+brew tap dl-alexandre/tap
 brew install ups
 ```
 
-### Go Install
+### Go
 
 ```bash
-go install github.com/dl-alexandre/ups/cmd/ups@latest
+go install github.com/dl-alexandre/UPS-CLI/cmd/ups@latest
 ```
 
-### Binary Download
+### Binary download
 
-Download the appropriate binary for your platform from the [releases page](https://github.com/dl-alexandre/UPS-CLI/releases).
+Download the archive for your platform from the [UPS-CLI releases page](https://github.com/dl-alexandre/UPS-CLI/releases).
 
-## Quick Start
+## Quick start
 
-### Creating from Template
-
-1. Click the green **"Use this template"** button on GitHub, or clone and run:
-   ```bash
-   git clone https://github.com/dl-alexandre/ups.git my-cli
-   cd my-cli
-   ./scripts/setup.sh
-   ```
-
-2. Follow the setup prompts, then see **[SETUP_GUIDE.md](SETUP_GUIDE.md)** for:
-   - GitHub repository configuration
-   - Enabling automated releases
-   - First release checklist
-   - pkg.go.dev registration
-
-### Example Commands
+Create UPS Developer Portal credentials, then configure them with environment variables:
 
 ```bash
-# Show help
-ups --help
-
-# List resources
-ups list
-
-# Get a specific resource
-ups get <id>
-
-# Search resources
-ups search "query"
-
-# Show version
-ups version
+export UPS_CLIENT_ID='your-client-id'
+export UPS_CLIENT_SECRET='your-client-secret'
+export UPS_ENV=sandbox
 ```
+
+The default environment is production. Set `UPS_ENV=sandbox` while trying the CLI for the first time. You can also save credentials and settings in `~/.config/ups/config.yaml`; protect that file with `chmod 600`.
+
+```bash
+# Track one or more packages
+ups track 1Z999AA10123456784 1Z999AA10234567895
+
+# Read a newline-delimited list; blank lines and # comments are ignored
+ups track --file tracking-numbers.txt --format json
+
+# Report delivery exception activities for a list of packages
+ups exceptions --file tracking-numbers.txt --format json
+
+# Compare prices for UPS services returned by the Rating Shop operation
+ups rate --from 90210 --to 10001 --weight 5 --compare --format json
+
+# Validate a shipment request without creating a label
+ups ship --from 90210 --to 10001 --weight 5 --validate
+```
+
+Use `ups --help` or `ups <command> --help` to see all flags. `--raw` prints the UPS JSON response for single tracking, rate, and ship requests.
+
+## Creating shipments
+
+Shipment creation can apply charges. `ups ship --create` requires an account number, a request ID, and both explicit confirmation flags:
+
+```bash
+ups ship --from 90210 --to 10001 --weight 5 --account 123456 \
+  --create --request-id order-123 \
+  --confirm-production --confirm-charge --label-out order-123.pdf
+```
+
+Outside the sandbox, `--confirm-production` and `--confirm-charge` are required independently. A general `--yes` or `--no-input` option does not replace either flag. Reuse the same `--request-id` when resolving an ambiguous create failure; UPS may still create duplicate shipments after ambiguous network failures.
 
 ## Configuration
 
-Configuration can be provided via:
-
-1. **Config file**: `~/.config/ups/config.yaml`
-2. **Environment variables**: `ups_API_URL`, `ups_TIMEOUT`, etc.
-3. **Command-line flags**: `--api-url`, `--timeout`, etc.
-
-### Example Config File
+The example configuration is in [`config.example.yaml`](config.example.yaml). The UPS-specific settings are:
 
 ```yaml
+ups:
+  client_id: "your-client-id"
+  client_secret: "your-client-secret"
+  env: "sandbox" # or "production"
+  locale: "en_US"
+
 api:
-  url: "https://api.example.com"
   timeout: 30
-  key: "your-api-key"
 
 cache:
   enabled: true
-  dir: "~/.config/ups/cache"
   ttl: 60m
 ```
 
-### Environment Variables
+UPS credentials can also be set with `UPS_CLIENT_ID`, `UPS_CLIENT_SECRET`, `UPS_ENV`, and `UPS_LOCALE`. The API base URL defaults from `UPS_ENV`; sandbox uses `https://wwwcie.ups.com/api` and production uses `https://onlinetools.ups.com/api`.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `ups_API_URL` | API base URL | `https://api.example.com` |
-| `ups_TIMEOUT` | Request timeout (seconds) | `30` |
-| `ups_NO_CACHE` | Disable caching | `false` |
-| `ups_VERBOSE` | Enable verbose output | `false` |
-| `ups_FORMAT` | Default output format | `table` |
+Global options include `--config`, `--timeout`, `--no-cache`, `--cache-dir`, `--verbose`, `--debug`, and `--format` (`table`, `json`, or `markdown`). Use `ups --format json track ...` for machine-readable output; diagnostics and errors are written to stderr.
 
 ## Development
 
-### Prerequisites
-
-- Go 1.24 or later
-- golangci-lint (for linting)
-- GoReleaser (for releases)
-
-### Building
+Requires Go 1.26 or later.
 
 ```bash
-# Build for current platform
-make build
-
-# Build for all platforms
-make build-all
-
-# Development build
-make dev
+go test -p 2 ./...
+go build ./cmd/ups
 ```
 
-### Testing
-
-```bash
-# Run tests
-make test
-
-# Run tests with coverage
-make test-coverage
-
-# Run linter
-make lint
-
-# Run all checks
-make check
-```
-
-### Available Make Targets
-
-```
-make build          Build for current platform
-make build-all      Build for all platforms
-make test           Run tests
-make lint           Run linter
-make format         Format code
-make release        Build optimized release binary
-make clean          Clean build artifacts
-make install        Install locally
-make install-hooks  Install git hooks
-make help           Show help
-```
-
-## Shell Completions
-
-### Bash
-
-```bash
-ups completion bash > /usr/local/etc/bash_completion.d/ups
-```
-
-### Zsh
-
-```bash
-ups completion zsh > "${fpath[1]}/_ups"
-```
-
-### Fish
-
-```bash
-ups completion fish > ~/.config/fish/completions/ups.fish
-```
-
-### PowerShell
-
-```powershell
-ups completion powershell > ups.ps1
-# Source the file in your PowerShell profile
-```
-
-## Project Structure
-
-```
-.
-├── cmd/ups/         # Entry point
-│   └── main.go
-├── internal/
-│   ├── cli/                 # CLI command definitions
-│   ├── api/                 # HTTP client
-│   ├── config/              # Configuration management
-│   ├── output/              # Output formatters
-│   └── cache/               # Caching layer
-├── .github/
-│   └── workflows/           # CI/CD workflows
-├── Makefile                 # Build automation
-├── .goreleaser.yml         # Release configuration
-├── .golangci.yml           # Linter configuration
-├── go.mod                  # Go module definition
-├── README.md               # This file
-└── LICENSE                 # MIT License
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Run tests and linting (`make check`)
-4. Commit your changes (`git commit -m 'Add amazing feature'`)
-5. Push to the branch (`git push origin feature/amazing-feature`)
-6. Open a Pull Request
-
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduct and development process.
+The code is organized under `internal/api`, `internal/cli`, `internal/config`, and `internal/output`.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- [Kong](https://github.com/alecthomas/kong) - Command-line parser
-- [resty](https://github.com/go-resty/resty) - HTTP client
-- [Viper](https://github.com/spf13/viper) - Configuration management
-- [rodaine/table](https://github.com/rodaine/table) - Table formatting
+MIT. See [LICENSE](LICENSE).

@@ -3,12 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
-	"math"
-	"math/rand"
 	"net/http"
-	"strconv"
 	"time"
 
+	"github.com/dl-alexandre/cli-tools/retry"
 	"github.com/go-resty/resty/v2"
 )
 
@@ -64,93 +62,34 @@ func SafeRetryConfig() RetryConfig {
 // DoWithRetry executes a request with retry logic
 // The builder is called fresh for each attempt to avoid body reuse issues
 func DoWithRetry(ctx context.Context, buildRequest RequestBuilder, config RetryConfig) (*resty.Response, error) {
-	var lastErr error
-	var lastResp *resty.Response
-
-	// Generate a single transId for all attempts of this logical request
-	transId := generateTransactionID()
-
-	for attempt := 0; attempt <= config.MaxRetries; attempt++ {
-		// Build a fresh request for each attempt
+	// Preserve one transaction ID and rebuild the body for every attempt.
+	// MaxAttempts includes the first call. In particular, zero retries for
+	// shipment creation must translate to one attempt, never the library default.
+	transID := generateTransactionID()
+	attempts := 0
+	result := retry.Do(ctx, retry.Config{
+		MaxAttempts: 1 + max(config.MaxRetries, 0), InitialDelay: config.BaseDelay, MaxDelay: config.MaxDelay, Jitter: 0.25,
+	}, func(ctx context.Context) retry.Result[*resty.Response] {
+		attempts++
 		req := buildRequest()
-
-		// Add consistent transaction ID for all attempts
-		req.SetHeader("transId", transId)
-		req.SetHeader("transactionSrc", "ups-cli")
-
-		// Set context
-		req.SetContext(ctx)
-
-		resp, err := req.Execute(req.Method, req.URL)
-
+		if supplied := req.Header.Get("transId"); attempts == 1 && supplied != "" {
+			transID = supplied
+		}
+		req.SetHeader("transId", transID)
+		if req.Header.Get("transactionSrc") == "" {
+			req.SetHeader("transactionSrc", "ups-cli")
+		}
+		resp, err := req.SetContext(ctx).Execute(req.Method, req.URL)
 		if err != nil {
-			lastErr = err
-			// Check if we should retry based on error type
-			if attempt < config.MaxRetries {
-				delay := calculateBackoff(attempt, config.BaseDelay, config.MaxDelay, "")
-				time.Sleep(delay)
-				continue
-			}
-			return nil, fmt.Errorf("request failed after %d attempts: %w", attempt+1, err)
+			return retry.Result[*resty.Response]{Err: err, Retry: ctx.Err() == nil}
 		}
-
-		lastResp = resp
-
-		// Check if status code requires retry
-		if config.RetryStatus[resp.StatusCode()] && attempt < config.MaxRetries {
-			// Check for Retry-After header
-			retryAfter := resp.Header().Get("Retry-After")
-			delay := calculateBackoff(attempt, config.BaseDelay, config.MaxDelay, retryAfter)
-			time.Sleep(delay)
-			continue
-		}
-
-		// Success or non-retryable status code
-		return resp, nil
+		delay, _ := retry.RetryAfter(resp.Header().Get("Retry-After"))
+		return retry.Result[*resty.Response]{Value: resp, Retry: config.RetryStatus[resp.StatusCode()], RetryAfter: delay}
+	})
+	if result.Err != nil {
+		return nil, fmt.Errorf("request failed after %d attempts: %w", attempts, result.Err)
 	}
-
-	// All retries exhausted
-	if lastErr != nil {
-		return nil, fmt.Errorf("max retries exceeded (%d attempts): %w", config.MaxRetries+1, lastErr)
-	}
-
-	if lastResp != nil {
-		return lastResp, nil
-	}
-
-	return nil, fmt.Errorf("max retries exceeded (%d attempts)", config.MaxRetries+1)
-}
-
-// calculateBackoff calculates delay with exponential backoff
-func calculateBackoff(attempt int, baseDelay, maxDelay time.Duration, retryAfter string) time.Duration {
-	// Check for Retry-After header first
-	if retryAfter != "" {
-		if seconds, err := strconv.Atoi(retryAfter); err == nil {
-			return time.Duration(seconds) * time.Second
-		}
-		// Try parsing as HTTP date
-		if t, err := http.ParseTime(retryAfter); err == nil {
-			delay := time.Until(t)
-			if delay > 0 && delay < maxDelay {
-				return delay
-			}
-		}
-	}
-
-	// Exponential backoff: baseDelay * 2^attempt
-	backoff := float64(baseDelay) * math.Pow(2, float64(attempt))
-	delay := time.Duration(backoff)
-
-	// Add jitter (±25%)
-	jitter := float64(delay) * 0.25
-	delay = time.Duration(float64(delay) + (jitter * (2*rand.Float64() - 1)))
-
-	// Cap at max delay
-	if delay > maxDelay {
-		delay = maxDelay
-	}
-
-	return delay
+	return result.Value, nil
 }
 
 // generateTransactionID creates a unique transaction ID

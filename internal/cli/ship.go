@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -17,8 +19,8 @@ import (
 // ShipCmd handles the ship command
 type ShipCmd struct {
 	// Address fields
-	FromPostal  string `required:"" help:"Origin postal code" flag:"from"`
-	ToPostal    string `required:"" help:"Destination postal code" flag:"to"`
+	FromPostal  string `required:"" help:"Origin postal code" name:"from" aliases:"from-postal"`
+	ToPostal    string `required:"" help:"Destination postal code" name:"to" aliases:"to-postal"`
 	Shipper     string `help:"Shipper postal code (defaults to --from)" flag:"shipper"`
 	CountryFrom string `help:"Origin country code (2 letters)" flag:"country-from" default:"US"`
 	CountryTo   string `help:"Destination country code (2 letters)" flag:"country-to" default:"US"`
@@ -29,7 +31,7 @@ type ShipCmd struct {
 
 	// Service and billing
 	Service       string `help:"Service code" flag:"service"`
-	AccountNumber string `help:"UPS account number for billing" flag:"account"`
+	AccountNumber string `help:"UPS account number for billing" name:"account" aliases:"account-number"`
 
 	// Idempotency
 	RequestID string `help:"Unique request ID for idempotency. Sent to UPS as transaction reference. May help detect duplicates but UPS may still create duplicates on ambiguous failures." flag:"request-id"`
@@ -37,7 +39,7 @@ type ShipCmd struct {
 	// Label output
 	LabelFormat string `help:"Label format: PDF, ZPL" flag:"label-format" enum:"PDF,ZPL" default:"PDF"`
 	LabelOut    string `help:"Label output file path (use - for stdout with ZPL only)" flag:"label-out"`
-	LabelForce  bool   `help:"Overwrite existing label file" flag:"force"`
+	LabelForce  bool   `help:"Overwrite existing label file" name:"force" aliases:"label-force"`
 
 	// Control flags
 	Validate bool `help:"Validate shipment only (do not create)" flag:"validate"`
@@ -70,8 +72,13 @@ func (c *ShipCmd) Run(globals *Globals) error {
 		flags := config.Flags{
 			ConfigFile: globals.ConfigFile,
 			APIURL:     globals.APIURL,
+			Timeout:    globals.Timeout,
+			NoCache:    globals.NoCache,
+			CacheDir:   globals.CacheDir,
+			CacheTTL:   globals.CacheTTL,
 			Verbose:    globals.Verbose,
 			Debug:      globals.Debug,
+			Format:     globals.Format,
 		}
 		cfg, err := config.Load(flags)
 		if err != nil {
@@ -86,18 +93,23 @@ func (c *ShipCmd) Run(globals *Globals) error {
 	}
 
 	// Check production confirmations for create
-	if c.Create && upsConfig.Env == "production" {
+	// Treat every non-sandbox value as production. A typo or future environment
+	// name must never disable the two independent charge confirmations.
+	if c.Create && !isOfficialSandbox(upsConfig.Env, upsConfig.BaseURL) {
 		if !c.ConfirmProduction {
-			return fmt.Errorf("UPS_ENV=production requires --confirm-production flag")
+			return fmt.Errorf("creating a shipment outside the UPS sandbox requires --confirm-production")
 		}
 		if !c.ConfirmCharge {
-			return fmt.Errorf("UPS_ENV=production requires --confirm-charge flag")
+			return fmt.Errorf("creating a shipment outside the UPS sandbox requires --confirm-charge")
 		}
 	}
 
 	// Check request-id for create (idempotency)
 	if c.Create && c.RequestID == "" {
 		return fmt.Errorf("--create requires --request-id for idempotency")
+	}
+	if c.Create && strings.TrimSpace(c.AccountNumber) == "" {
+		return fmt.Errorf("--create requires --account so UPS can bill the intended account")
 	}
 
 	// Log environment in verbose mode
@@ -125,9 +137,13 @@ func (c *ShipCmd) Run(globals *Globals) error {
 	)
 
 	// Create API client
+	timeout := globals.Config.API.Timeout
+	if timeout <= 0 {
+		timeout = 30
+	}
 	client := api.NewClient(api.ClientOptions{
 		BaseURL: upsConfig.BaseURL,
-		Timeout: 30,
+		Timeout: timeout,
 		Verbose: globals.Verbose,
 		Debug:   globals.Debug,
 	})
@@ -170,6 +186,13 @@ func (c *ShipCmd) Run(globals *Globals) error {
 	return c.runCreate(ctx, client, req, locale, globals)
 }
 
+func isOfficialSandbox(environment, baseURL string) bool {
+	if !strings.EqualFold(strings.TrimSpace(environment), "sandbox") {
+		return false
+	}
+	return strings.EqualFold(strings.TrimRight(strings.TrimSpace(baseURL), "/"), config.UPSSandboxURL)
+}
+
 // runValidate handles validation mode
 func (c *ShipCmd) runValidate(ctx context.Context, client *api.Client, req *api.ShipmentRequest, locale string, globals *Globals) error {
 	if c.Raw {
@@ -177,8 +200,8 @@ func (c *ShipCmd) runValidate(ctx context.Context, client *api.Client, req *api.
 		if err != nil {
 			return fmt.Errorf("validation failed: %w", err)
 		}
-		_, _ = fmt.Fprintln(os.Stdout, string(body))
-		return nil
+		_, err = fmt.Fprintln(os.Stdout, string(body))
+		return err
 	}
 
 	response, err := client.ShipValidate(ctx, req, locale)
@@ -208,7 +231,9 @@ func (c *ShipCmd) runCreate(ctx context.Context, client *api.Client, req *api.Sh
 		if err != nil {
 			return c.handleCreateError(err, transId)
 		}
-		_, _ = fmt.Fprintln(os.Stdout, string(body))
+		if _, err := fmt.Fprintln(os.Stdout, string(body)); err != nil {
+			return err
+		}
 	} else {
 		result, err := client.ShipCreateWithTransId(ctx, req, locale)
 		if err != nil {
@@ -313,8 +338,8 @@ func (c *ShipCmd) writeLabel(response *api.ShipmentResponse) error {
 		if pkg.ShippingLabel.GraphicImage == "" {
 			return fmt.Errorf("no ZPL label data in response")
 		}
-		_, _ = fmt.Fprintln(os.Stdout, pkg.ShippingLabel.GraphicImage)
-		return nil
+		_, err := fmt.Fprintln(os.Stdout, pkg.ShippingLabel.GraphicImage)
+		return err
 	}
 
 	// Security: prevent directory traversal
@@ -457,14 +482,65 @@ func (c *ShipCmd) validate() error {
 	if isBlank(c.Weight) {
 		return fmt.Errorf("weight is required")
 	}
+	weight, err := strconv.ParseFloat(strings.TrimSpace(c.Weight), 64)
+	if err != nil || math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
+		return fmt.Errorf("invalid weight %q: must be a finite number greater than 0", c.Weight)
+	}
 
 	// Validate weight unit
 	unit := toUpper(c.WeightUnit)
 	if unit != "LBS" && unit != "KGS" {
 		return fmt.Errorf("invalid weight unit: %s (must be LBS or KGS)", c.WeightUnit)
 	}
+	if err := validatePostalCode(c.FromPostal, "origin"); err != nil {
+		return err
+	}
+	if err := validatePostalCode(c.ToPostal, "destination"); err != nil {
+		return err
+	}
+	if c.Service != "" && !isASCIIDigits(c.Service) {
+		return fmt.Errorf("invalid service code %q: must contain only digits", c.Service)
+	}
+	if c.AccountNumber != "" && !isASCIIDigits(c.AccountNumber) {
+		return fmt.Errorf("invalid UPS account number: must contain only digits")
+	}
+	if c.RequestID != "" {
+		if len(c.RequestID) > 64 || !isSafeRequestID(c.RequestID) {
+			return fmt.Errorf("invalid request ID: use 1 to 64 letters, digits, periods, underscores, or hyphens")
+		}
+	}
+	if c.LabelFormat != "PDF" && c.LabelFormat != "ZPL" {
+		return fmt.Errorf("invalid label format %q (must be PDF or ZPL)", c.LabelFormat)
+	}
 
 	return nil
+}
+
+func isASCIIDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeRequestID(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+			(b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func isBlank(s string) bool {
