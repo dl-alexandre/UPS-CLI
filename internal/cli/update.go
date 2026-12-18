@@ -1,7 +1,7 @@
 package cli
 
 import (
-	fleetcmd "github.com/dl-alexandre/UPS-CLI/internal/fleetcmd"
+	fleetcmd "github.com/dl-alexandre/cli-tools/command"
 	"github.com/dl-alexandre/cli-tools/update"
 	"github.com/dl-alexandre/cli-tools/version"
 )
