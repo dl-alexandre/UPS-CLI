@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -190,5 +192,33 @@ func TestDoWithRetry_RespectsRetryAfter(t *testing.T) {
 
 	if elapsed > 3*time.Second {
 		t.Fatalf("waited too long: elapsed %v", elapsed)
+	}
+}
+
+func TestRetryCancellationAndNoReplay(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := resty.New().SetBaseURL(server.URL)
+	build := func() *resty.Request {
+		calls++
+		r := client.R()
+		r.Method = http.MethodPost
+		r.URL = "/test"
+		return r
+	}
+	resp, err := DoWithRetry(ctx, build, NoRetryConfig())
+	if err != nil || resp.StatusCode() != 429 || calls != 1 {
+		t.Fatalf("no-retry result %v, calls %d", err, calls)
+	}
+	client.OnAfterResponse(func(*resty.Client, *resty.Response) error { cancel(); return nil })
+	_, err = DoWithRetry(ctx, build, DefaultRetryConfig())
+	if !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("expected cancelled wait, got %v after %d calls", err, calls)
 	}
 }

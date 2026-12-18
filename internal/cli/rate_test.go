@@ -2,6 +2,8 @@ package cli
 
 import (
 	"testing"
+
+	"github.com/dl-alexandre/UPS-CLI/internal/api"
 )
 
 func TestRateCmd_validate(t *testing.T) {
@@ -55,6 +57,14 @@ func TestRateCmd_validate(t *testing.T) {
 				CountryFrom: "US",
 				CountryTo:   "US",
 				WeightUnit:  "LBS",
+			},
+			wantErr: true,
+		},
+		{
+			name: "not a finite weight",
+			cmd: RateCmd{
+				FromPostal: "90210", ToPostal: "10001", Weight: "NaN",
+				CountryFrom: "US", CountryTo: "US", WeightUnit: "LBS",
 			},
 			wantErr: true,
 		},
@@ -142,6 +152,30 @@ func TestRateCmd_validate(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "comparison returns all services",
+			cmd: RateCmd{
+				FromPostal: "90210", ToPostal: "10001", Weight: "5",
+				CountryFrom: "US", CountryTo: "US", WeightUnit: "LBS", Compare: true,
+			},
+			wantErr: false,
+		},
+		{
+			name: "comparison cannot be narrowed to one service",
+			cmd: RateCmd{
+				FromPostal: "90210", ToPostal: "10001", Weight: "5", Service: "03",
+				CountryFrom: "US", CountryTo: "US", WeightUnit: "LBS", Compare: true,
+			},
+			wantErr: true,
+		},
+		{
+			name: "service code must be numeric",
+			cmd: RateCmd{
+				FromPostal: "90210", ToPostal: "10001", Weight: "5", Service: "GROUND",
+				CountryFrom: "US", CountryTo: "US", WeightUnit: "LBS",
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -151,6 +185,22 @@ func TestRateCmd_validate(t *testing.T) {
 				t.Errorf("validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestSortRatesByCost(t *testing.T) {
+	response := &api.RateResponse{}
+	response.RateResponse.RatedShipment = []api.RatedShipment{
+		{Service: api.ServiceDetail{Code: "03"}, TotalCharges: api.TotalCharges{MonetaryValue: "10.00"}},
+		{Service: api.ServiceDetail{Code: "02"}, TotalCharges: api.TotalCharges{MonetaryValue: "5.00"}},
+		{Service: api.ServiceDetail{Code: "12"}, NegotiatedRateCharges: &api.NegotiatedRateCharge{TotalCharge: api.TotalCharges{MonetaryValue: "3.50"}}},
+	}
+	sortRatesByCost(response)
+	want := []string{"12", "02", "03"}
+	for i, shipment := range response.RateResponse.RatedShipment {
+		if shipment.Service.Code != want[i] {
+			t.Fatalf("sorted service[%d] = %s, want %s", i, shipment.Service.Code, want[i])
+		}
 	}
 }
 

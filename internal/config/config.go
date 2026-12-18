@@ -133,7 +133,7 @@ func Load(flags Flags) (*Config, error) {
 
 	// Resolve UPS base URL based on environment
 	if cfg.UPS.BaseURL == "" {
-		if cfg.UPS.Env == "sandbox" {
+		if strings.EqualFold(strings.TrimSpace(cfg.UPS.Env), "sandbox") {
 			cfg.UPS.BaseURL = UPSSandboxURL
 		} else {
 			cfg.UPS.BaseURL = UPSProductionURL

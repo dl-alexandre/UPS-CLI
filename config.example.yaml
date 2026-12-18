@@ -17,9 +17,9 @@ ups:
   # Can also be set via UPS_CLIENT_SECRET environment variable  
   # client_secret: "your-client-secret"
   
-  # Environment: "production" or "sandbox"
+  # Start with the sandbox; use "production" only when ready for live operations.
   # Can also be set via UPS_ENV environment variable
-  env: "production"
+  env: "sandbox"
   
   # Locale for API responses (default: en_US)
   # Can also be set via UPS_LOCALE environment variable
@@ -28,7 +28,6 @@ ups:
   # Optional: Override the base URL
   # Production: https://onlinetools.ups.com/api
   # Sandbox: https://wwwcie.ups.com/api
-  # base_url: "https://onlinetools.ups.com/api"
 
 # General API Settings
 api:

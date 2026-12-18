@@ -32,6 +32,13 @@ type UPSStandardError struct {
 		Message string `json:"message"`
 		Details string `json:"details,omitempty"`
 	} `json:"errors"`
+	Response struct {
+		Errors []struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details string `json:"details,omitempty"`
+		} `json:"errors"`
+	} `json:"response"`
 }
 
 // ParseUPSError parses a UPS API error response into a structured error
@@ -42,6 +49,15 @@ func ParseUPSError(resp *resty.Response) error {
 	var stdErr UPSStandardError
 	if err := json.Unmarshal(resp.Body(), &stdErr); err == nil && len(stdErr.Errors) > 0 {
 		firstErr := stdErr.Errors[0]
+		return &UPSError{
+			StatusCode: statusCode,
+			Code:       firstErr.Code,
+			Message:    firstErr.Message,
+			Details:    firstErr.Details,
+		}
+	}
+	if len(stdErr.Response.Errors) > 0 {
+		firstErr := stdErr.Response.Errors[0]
 		return &UPSError{
 			StatusCode: statusCode,
 			Code:       firstErr.Code,

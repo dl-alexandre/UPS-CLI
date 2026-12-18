@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -92,11 +94,16 @@ type RateResponse struct {
 
 // RatedShipment represents a rated shipping option
 type RatedShipment struct {
-	Service              ServiceDetail         `json:"Service,omitempty"`
-	RatedShipmentDetails []RatedShipmentDetail `json:"RatedShipmentDetails,omitempty"`
-	TotalCharges         TotalCharges          `json:"TotalCharges,omitempty"`
-	GuaranteedDelivery   *GuaranteedDelivery   `json:"GuaranteedDelivery,omitempty"`
-	RatedPackage         []RatedPackage        `json:"RatedPackage,omitempty"`
+	Service               ServiceDetail         `json:"Service,omitempty"`
+	RatedShipmentDetails  []RatedShipmentDetail `json:"RatedShipmentDetails,omitempty"`
+	TotalCharges          TotalCharges          `json:"TotalCharges,omitempty"`
+	NegotiatedRateCharges *NegotiatedRateCharge `json:"NegotiatedRateCharges,omitempty"`
+	GuaranteedDelivery    *GuaranteedDelivery   `json:"GuaranteedDelivery,omitempty"`
+	RatedPackage          []RatedPackage        `json:"RatedPackage,omitempty"`
+}
+
+type NegotiatedRateCharge struct {
+	TotalCharge TotalCharges `json:"TotalCharge,omitempty"`
 }
 
 type ServiceDetail struct {
@@ -126,13 +133,32 @@ type RatedPackage struct {
 
 // Rate calculates shipping rates for a shipment
 func (c *Client) Rate(ctx context.Context, req *RateRequest, locale string) (*RateResponse, error) {
-	endpoint := "/rating/v1/Rate"
+	return c.rate(ctx, req, locale, false)
+}
+
+// CompareRates requests UPS Shop pricing, which returns available UPS services.
+func (c *Client) CompareRates(ctx context.Context, req *RateRequest, locale string) (*RateResponse, error) {
+	return c.rate(ctx, req, locale, true)
+}
+
+func (c *Client) rate(ctx context.Context, req *RateRequest, locale string, shop bool) (*RateResponse, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.RateRequest == nil || req.RateRequest.Shipment == nil {
+		return nil, fmt.Errorf("rate request is incomplete")
+	}
+	operation := "Rate"
+	if shop {
+		operation = "Shop"
+	}
+	endpoint := "/rating/v1/" + operation
 
 	// Add locale query parameter
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	resp, err := c.doRequest(ctx, "POST", endpoint, req)
 	if err != nil {
@@ -144,33 +170,37 @@ func (c *Client) Rate(ctx context.Context, req *RateRequest, locale string) (*Ra
 		return nil, ParseUPSError(resp)
 	}
 
-	var result RateResponse
-	if err := json.Unmarshal(resp.Body(), &result); err != nil {
-		return nil, fmt.Errorf("failed to decode rate response: %w", err)
-	}
-
-	// Check for UPS API errors in response body
-	if len(result.Response.Error) > 0 {
-		errInfo := result.Response.Error[0]
-		return nil, &UPSError{
-			StatusCode: resp.StatusCode(),
-			Code:       errInfo.ErrorCode,
-			Message:    errInfo.ErrorMessage,
-		}
-	}
-
-	return &result, nil
+	return decodeRateResponse(resp.Body(), resp.StatusCode())
 }
 
 // RateRaw returns the raw rate response body (for debugging)
 func (c *Client) RateRaw(ctx context.Context, req *RateRequest, locale string) ([]byte, error) {
-	endpoint := "/rating/v1/Rate"
+	return c.rateRaw(ctx, req, locale, false)
+}
+
+// CompareRatesRaw returns the raw UPS Shop response body.
+func (c *Client) CompareRatesRaw(ctx context.Context, req *RateRequest, locale string) ([]byte, error) {
+	return c.rateRaw(ctx, req, locale, true)
+}
+
+func (c *Client) rateRaw(ctx context.Context, req *RateRequest, locale string, shop bool) ([]byte, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.RateRequest == nil || req.RateRequest.Shipment == nil {
+		return nil, fmt.Errorf("rate request is incomplete")
+	}
+	operation := "Rate"
+	if shop {
+		operation = "Shop"
+	}
+	endpoint := "/rating/v1/" + operation
 
 	// Add locale query parameter
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	resp, err := c.doRequest(ctx, "POST", endpoint, req)
 	if err != nil {
@@ -184,6 +214,18 @@ func (c *Client) RateRaw(ctx context.Context, req *RateRequest, locale string) (
 	return resp.Body(), nil
 }
 
+func decodeRateResponse(body []byte, statusCode int) (*RateResponse, error) {
+	var result RateResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("failed to decode rate response: %w", err)
+	}
+	if len(result.Response.Error) > 0 {
+		errInfo := result.Response.Error[0]
+		return nil, &UPSError{StatusCode: statusCode, Code: errInfo.ErrorCode, Message: errInfo.ErrorMessage}
+	}
+	return &result, nil
+}
+
 // NewRateRequest creates a minimal rate request with the required fields
 func NewRateRequest(fromPostal, toPostal, shipperPostal, countryFrom, countryTo, weightStr, weightUnit, serviceCode string) (*RateRequest, error) {
 	// Validate and format weight
@@ -191,13 +233,22 @@ func NewRateRequest(fromPostal, toPostal, shipperPostal, countryFrom, countryTo,
 	if err != nil {
 		return nil, fmt.Errorf("invalid weight: %w", err)
 	}
-	if weightFloat <= 0 {
+	if math.IsNaN(weightFloat) || math.IsInf(weightFloat, 0) || weightFloat <= 0 {
 		return nil, fmt.Errorf("weight must be greater than 0")
+	}
+	if strings.TrimSpace(fromPostal) == "" || strings.TrimSpace(toPostal) == "" {
+		return nil, fmt.Errorf("origin and destination postal codes are required")
+	}
+	if strings.TrimSpace(countryFrom) == "" || strings.TrimSpace(countryTo) == "" {
+		return nil, fmt.Errorf("origin and destination country codes are required")
 	}
 	// Format with 2 decimal places, no scientific notation
 	weight := fmt.Sprintf("%.2f", weightFloat)
 
 	// Set defaults
+	fromPostal = strings.TrimSpace(fromPostal)
+	toPostal = strings.TrimSpace(toPostal)
+	shipperPostal = strings.TrimSpace(shipperPostal)
 	if shipperPostal == "" {
 		shipperPostal = fromPostal
 	}
@@ -210,6 +261,8 @@ func NewRateRequest(fromPostal, toPostal, shipperPostal, countryFrom, countryTo,
 	if weightUnit == "" {
 		weightUnit = "LBS"
 	}
+	countryFrom = strings.ToUpper(strings.TrimSpace(countryFrom))
+	countryTo = strings.ToUpper(strings.TrimSpace(countryTo))
 
 	// Normalize weight unit to uppercase
 	weightUnit = strings.ToUpper(weightUnit)

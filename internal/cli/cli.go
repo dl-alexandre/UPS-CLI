@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
-	"github.com/dl-alexandre/cli-tools/cache"
+	"github.com/alecthomas/kong"
 	"github.com/dl-alexandre/UPS-CLI/internal/api"
 	"github.com/dl-alexandre/UPS-CLI/internal/config"
+	fleetcmd "github.com/dl-alexandre/UPS-CLI/internal/fleetcmd"
 	"github.com/dl-alexandre/UPS-CLI/internal/output"
+	"github.com/dl-alexandre/cli-tools/cache"
 	"github.com/mattn/go-isatty"
 )
 
@@ -16,13 +19,14 @@ import (
 type CLI struct {
 	Globals
 
-	List        ListCmd        `cmd:"" help:"List all resources"`
-	Get         GetCmd         `cmd:"" help:"Get a resource by ID"`
-	Search      SearchCmd      `cmd:"" help:"Search for resources"`
+	List        ListCmd        `cmd:"" hidden:"" help:"List all resources"`
+	Get         GetCmd         `cmd:"" hidden:"" help:"Get a resource by ID"`
+	Search      SearchCmd      `cmd:"" hidden:"" help:"Search for resources"`
 	Version     VersionCmd     `cmd:"" help:"Show version information"`
 	CheckUpdate UpdateCheckCmd `cmd:"" help:"Check for available updates"`
 	Completion  CompletionCmd  `cmd:"" help:"Generate shell completion script"`
-	Track       TrackCmd       `cmd:"" help:"Track a UPS shipment"`
+	Track       TrackCmd       `cmd:"" help:"Track one or more UPS shipments"`
+	Exceptions  ExceptionsCmd  `cmd:"" help:"Report delivery exceptions for UPS shipments"`
 	Rate        RateCmd        `cmd:"" help:"Get shipping rates"`
 	Ship        ShipCmd        `cmd:"" help:"Create or validate shipments"`
 }
@@ -30,7 +34,7 @@ type CLI struct {
 // Globals contains global flags available to all commands
 type Globals struct {
 	ConfigFile string `help:"Config file path" short:"c" env:"ups_CONFIG"`
-	APIURL     string `help:"API base URL" env:"ups_API_URL"`
+	APIURL     string `name:"api-url" aliases:"apiurl" help:"API base URL" env:"ups_API_URL"`
 	Timeout    int    `help:"Request timeout in seconds" default:"30" env:"ups_TIMEOUT"`
 	NoCache    bool   `help:"Disable caching" env:"ups_NO_CACHE"`
 	CacheDir   string `help:"Cache directory" env:"ups_CACHE_DIR"`
@@ -41,7 +45,7 @@ type Globals struct {
 
 	// Runtime dependencies (initialized by AfterApply)
 	Config *config.Config `kong:"-"`
-	Cache  cache.Cache     `kong:"-"`
+	Cache  cache.Cache    `kong:"-"`
 	Client *api.Client    `kong:"-"`
 }
 
@@ -105,6 +109,12 @@ type ListCmd struct {
 }
 
 func (c *ListCmd) Run(globals *Globals) error {
+	if globals == nil || globals.Client == nil {
+		return fmt.Errorf("list uses the generic example API; configure --api-url or a config file before using it")
+	}
+	if c.Limit < 1 || c.Offset < 0 {
+		return fmt.Errorf("limit must be positive and offset must not be negative")
+	}
 	format := c.Format
 	if format == "" {
 		format = globals.Format
@@ -127,6 +137,12 @@ type GetCmd struct {
 }
 
 func (c *GetCmd) Run(globals *Globals) error {
+	if globals == nil || globals.Client == nil {
+		return fmt.Errorf("get uses the generic example API; configure --api-url or a config file before using it")
+	}
+	if strings.TrimSpace(c.ID) == "" {
+		return fmt.Errorf("resource ID cannot be empty")
+	}
 	format := c.Format
 	if format == "" {
 		format = globals.Format
@@ -150,6 +166,15 @@ type SearchCmd struct {
 }
 
 func (c *SearchCmd) Run(globals *Globals) error {
+	if globals == nil || globals.Client == nil {
+		return fmt.Errorf("search uses the generic example API; configure --api-url or a config file before using it")
+	}
+	if strings.TrimSpace(c.Query) == "" {
+		return fmt.Errorf("search query cannot be empty")
+	}
+	if c.Limit < 1 {
+		return fmt.Errorf("limit must be positive")
+	}
 	format := c.Format
 	if format == "" {
 		format = globals.Format
@@ -178,20 +203,6 @@ type CompletionCmd struct {
 	Shell string `arg:"" help:"Shell: bash, zsh, fish, powershell" enum:"bash,zsh,fish,powershell"`
 }
 
-func (c *CompletionCmd) Run() error {
-	var completionScript string
-
-	switch c.Shell {
-	case "bash":
-		completionScript = "# Bash completion script\n# To install: source <(ups completion bash)\n"
-	case "zsh":
-		completionScript = "# Zsh completion script\n# To install: source <(ups completion zsh)\n"
-	case "fish":
-		completionScript = "# Fish completion script\n# To install: ups completion fish | source\n"
-	case "powershell":
-		completionScript = "# PowerShell completion script\n# To install: ups completion powershell | Out-String | Invoke-Expression\n"
-	}
-
-	fmt.Println(completionScript)
-	return nil
+func (c *CompletionCmd) Run(ctx *kong.Context) error {
+	return fleetcmd.Complete(ctx, c.Shell)
 }

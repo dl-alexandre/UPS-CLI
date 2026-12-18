@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -100,6 +102,12 @@ type ShippingLabel struct {
 // ShipValidate validates a shipment without creating it
 // Uses SafeRetryConfig: only retries on 429
 func (c *Client) ShipValidate(ctx context.Context, req *ShipmentRequest, locale string) (*ShipmentResponse, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.ShipmentRequest == nil || req.ShipmentRequest.Request == nil || req.ShipmentRequest.Shipment == nil {
+		return nil, fmt.Errorf("shipment request is incomplete")
+	}
 	endpoint := "/ship/v1/shipments"
 
 	// Set request option to validate only
@@ -111,7 +119,7 @@ func (c *Client) ShipValidate(ctx context.Context, req *ShipmentRequest, locale 
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	// Use safe retry config (only retry on 429)
 	resp, err := c.doRequestWithRetry(ctx, "POST", endpoint, req, SafeRetryConfig())
@@ -143,6 +151,12 @@ func (c *Client) ShipValidate(ctx context.Context, req *ShipmentRequest, locale 
 
 // ShipValidateRaw returns the raw validation response body (for debugging)
 func (c *Client) ShipValidateRaw(ctx context.Context, req *ShipmentRequest, locale string) ([]byte, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.ShipmentRequest == nil || req.ShipmentRequest.Request == nil || req.ShipmentRequest.Shipment == nil {
+		return nil, fmt.Errorf("shipment request is incomplete")
+	}
 	endpoint := "/ship/v1/shipments"
 
 	// Set request option to validate only
@@ -154,7 +168,7 @@ func (c *Client) ShipValidateRaw(ctx context.Context, req *ShipmentRequest, loca
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	resp, err := c.doRequestWithRetry(ctx, "POST", endpoint, req, SafeRetryConfig())
 	if err != nil {
@@ -175,13 +189,19 @@ func NewShipmentRequest(fromPostal, toPostal, shipperPostal, countryFrom, countr
 	if err != nil {
 		return nil, fmt.Errorf("invalid weight: %w", err)
 	}
-	if weightFloat <= 0 {
+	if math.IsNaN(weightFloat) || math.IsInf(weightFloat, 0) || weightFloat <= 0 {
 		return nil, fmt.Errorf("weight must be greater than 0")
+	}
+	if strings.TrimSpace(fromPostal) == "" || strings.TrimSpace(toPostal) == "" {
+		return nil, fmt.Errorf("origin and destination postal codes are required")
 	}
 	// Format with 2 decimal places
 	weightStr := fmt.Sprintf("%.2f", weightFloat)
 
-	// Set defaults
+	// Set defaults and normalize simple address fields before serialization.
+	fromPostal = strings.TrimSpace(fromPostal)
+	toPostal = strings.TrimSpace(toPostal)
+	shipperPostal = strings.TrimSpace(shipperPostal)
 	if shipperPostal == "" {
 		shipperPostal = fromPostal
 	}
@@ -194,6 +214,8 @@ func NewShipmentRequest(fromPostal, toPostal, shipperPostal, countryFrom, countr
 	if weightUnit == "" {
 		weightUnit = "LBS"
 	}
+	countryFrom = strings.ToUpper(strings.TrimSpace(countryFrom))
+	countryTo = strings.ToUpper(strings.TrimSpace(countryTo))
 	// Normalize weight unit to uppercase
 	weightUnit = strings.ToUpper(weightUnit)
 
@@ -274,6 +296,12 @@ type ShipCreateResult struct {
 // Uses NoRetryConfig: no retries except what the transport layer handles
 // Returns the transaction ID for support/debugging
 func (c *Client) ShipCreateWithTransId(ctx context.Context, req *ShipmentRequest, locale string) (*ShipCreateResult, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.ShipmentRequest == nil || req.ShipmentRequest.Request == nil || req.ShipmentRequest.Shipment == nil {
+		return nil, fmt.Errorf("shipment request is incomplete")
+	}
 	endpoint := "/ship/v1/shipments"
 
 	// Ensure request option is set to "nonvalidate" for create
@@ -285,31 +313,39 @@ func (c *Client) ShipCreateWithTransId(ctx context.Context, req *ShipmentRequest
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	// Generate transId for this request
 	transId := generateTransactionID()
 
+	var token string
+	if c.tokenProvider != nil {
+		var err error
+		token, err = c.tokenProvider.GetToken(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("authentication failed: %w", err)
+		}
+	}
+
 	// Build request with transId
 	buildRequest := func() *resty.Request {
-		req := c.client.R()
-		req.Method = "POST"
-		req.URL = endpoint
+		httpReq := c.client.R()
+		httpReq.Method = "POST"
+		httpReq.URL = endpoint
 
 		// Add transaction headers
-		req.SetHeader("transId", transId)
-		req.SetHeader("transactionSrc", "ups-cli")
+		httpReq.SetHeader("transId", transId)
+		httpReq.SetHeader("transactionSrc", "ups-cli")
 
 		// Set body
-		req.SetBody(req)
+		httpReq.SetBody(req)
 
 		// Add auth token
-		if c.tokenProvider != nil {
-			token, _ := c.tokenProvider.GetToken(ctx)
-			req.SetAuthToken(token)
+		if token != "" {
+			httpReq.SetAuthToken(token)
 		}
 
-		return req
+		return httpReq
 	}
 
 	// Execute with no retry config for create (safety first)
@@ -345,6 +381,12 @@ func (c *Client) ShipCreateWithTransId(ctx context.Context, req *ShipmentRequest
 
 // ShipCreateRaw returns the raw create response body (for debugging)
 func (c *Client) ShipCreateRaw(ctx context.Context, req *ShipmentRequest, locale string) ([]byte, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("UPS API client is not initialized")
+	}
+	if req == nil || req.ShipmentRequest == nil || req.ShipmentRequest.Request == nil || req.ShipmentRequest.Shipment == nil {
+		return nil, fmt.Errorf("shipment request is incomplete")
+	}
 	endpoint := "/ship/v1/shipments"
 
 	// Ensure request option is set to "nonvalidate" for create
@@ -356,7 +398,7 @@ func (c *Client) ShipCreateRaw(ctx context.Context, req *ShipmentRequest, locale
 	if locale == "" {
 		locale = "en_US"
 	}
-	endpoint = endpoint + "?locale=" + locale
+	endpoint = endpoint + "?locale=" + url.QueryEscape(locale)
 
 	resp, err := c.doRequestWithRetry(ctx, "POST", endpoint, req, NoRetryConfig())
 	if err != nil {
