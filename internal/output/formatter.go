@@ -217,14 +217,22 @@ func (p *Printer) PrintTrackingResults(results []api.TrackingResult, format stri
 	case "json":
 		return p.printJSON(results)
 	case "markdown":
-		fmt.Fprintln(os.Stdout, "# Tracking Results")
-		fmt.Fprintln(os.Stdout)
+		if _, err := fmt.Fprintln(os.Stdout, "# Tracking Results"); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout); err != nil {
+			return err
+		}
 		for _, result := range results {
 			if result.Error != "" {
-				fmt.Fprintf(os.Stdout, "- **%s:** Error: %s\n", result.TrackingNumber, result.Error)
+				if _, err := fmt.Fprintf(os.Stdout, "- **%s:** Error: %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
 				continue
 			}
-			fmt.Fprintf(os.Stdout, "- **%s:** %s\n", result.TrackingNumber, result.Tracking.StatusDesc)
+			if _, err := fmt.Fprintf(os.Stdout, "- **%s:** %s\n", result.TrackingNumber, result.Tracking.StatusDesc); err != nil {
+				return err
+			}
 		}
 		return nil
 	case "table":
@@ -262,27 +270,43 @@ func (p *Printer) PrintExceptionReport(results []api.TrackingResult, exceptions 
 			Exceptions []api.DeliveryException `json:"exceptions"`
 		}{Results: results, Exceptions: exceptions})
 	case "markdown":
-		fmt.Fprintln(os.Stdout, "# Delivery Exceptions")
-		fmt.Fprintln(os.Stdout)
+		if _, err := fmt.Fprintln(os.Stdout, "# Delivery Exceptions"); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(os.Stdout); err != nil {
+			return err
+		}
 		if len(exceptions) == 0 {
-			fmt.Fprintln(os.Stdout, "No delivery exception activities found.")
+			if _, err := fmt.Fprintln(os.Stdout, "No delivery exception activities found."); err != nil {
+				return err
+			}
 		}
 		for _, exception := range exceptions {
-			fmt.Fprintf(os.Stdout, "- **%s** — %s: %s", exception.TrackingNumber, formatTrackingTime(exception.Event.Timestamp), exception.Event.Description)
-			if exception.Event.Location != "" {
-				fmt.Fprintf(os.Stdout, " (%s)", exception.Event.Location)
+			if _, err := fmt.Fprintf(os.Stdout, "- **%s** — %s: %s", exception.TrackingNumber, formatTrackingTime(exception.Event.Timestamp), exception.Event.Description); err != nil {
+				return err
 			}
-			fmt.Fprintln(os.Stdout)
+			if exception.Event.Location != "" {
+				if _, err := fmt.Fprintf(os.Stdout, " (%s)", exception.Event.Location); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(os.Stdout); err != nil {
+				return err
+			}
 		}
 		for _, result := range results {
 			if result.Error != "" {
-				fmt.Fprintf(os.Stdout, "- **%s lookup failed:** %s\n", result.TrackingNumber, result.Error)
+				if _, err := fmt.Fprintf(os.Stdout, "- **%s lookup failed:** %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
 	case "table":
 		if len(exceptions) == 0 {
-			fmt.Fprintln(os.Stdout, "No delivery exception activities found.")
+			if _, err := fmt.Fprintln(os.Stdout, "No delivery exception activities found."); err != nil {
+				return err
+			}
 		} else {
 			tbl := table.New("Tracking Number", "Date/Time", "Code", "Exception", "Location").WithWriter(os.Stdout)
 			for _, exception := range exceptions {
@@ -292,7 +316,9 @@ func (p *Printer) PrintExceptionReport(results []api.TrackingResult, exceptions 
 		}
 		for _, result := range results {
 			if result.Error != "" {
-				fmt.Fprintf(os.Stdout, "Tracking %s failed: %s\n", result.TrackingNumber, result.Error)
+				if _, err := fmt.Fprintf(os.Stdout, "Tracking %s failed: %s\n", result.TrackingNumber, result.Error); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

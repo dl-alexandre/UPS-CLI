@@ -534,10 +534,11 @@ func isSafeRequestID(value string) bool {
 	}
 	for i := 0; i < len(value); i++ {
 		b := value[i]
-		if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
-			(b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-') {
-			return false
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+			(b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-' {
+			continue
 		}
+		return false
 	}
 	return true
 }

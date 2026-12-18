@@ -185,9 +185,10 @@ func ValidateTrackingNumber(number string) error {
 		return fmt.Errorf("invalid tracking number %q: expected 7 to 34 letters or digits", number)
 	}
 	for _, r := range number {
-		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
-			return fmt.Errorf("invalid tracking number %q: only letters and digits are allowed", number)
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			continue
 		}
+		return fmt.Errorf("invalid tracking number %q: only letters and digits are allowed", number)
 	}
 	return nil
 }

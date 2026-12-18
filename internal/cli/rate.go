@@ -208,9 +208,10 @@ func isValidCountryCode(code string) bool {
 		return false
 	}
 	for i := 0; i < len(code); i++ {
-		if !((code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= 'a' && code[i] <= 'z')) {
-			return false
+		if (code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= 'a' && code[i] <= 'z') {
+			continue
 		}
+		return false
 	}
 	return true
 }

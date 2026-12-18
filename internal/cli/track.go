@@ -31,7 +31,7 @@ func (c *TrackCmd) Run(globals *Globals) error {
 		return fmt.Errorf("--raw requires exactly one tracking number")
 	}
 
-	_, client, locale, err := newUPSRuntime(globals)
+	client, locale, err := newUPSRuntime(globals)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (c *ExceptionsCmd) Run(globals *Globals) error {
 	if err != nil {
 		return err
 	}
-	_, client, locale, err := newUPSRuntime(globals)
+	client, locale, err := newUPSRuntime(globals)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func trackingInputs(positional []string, filePath string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to open tracking file: %w", err)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		fileNumbers, err := readTrackingNumbers(file)
 		if err != nil {
 			return nil, err
@@ -161,9 +161,9 @@ func readTrackingNumbers(reader io.Reader) ([]string, error) {
 	return numbers, nil
 }
 
-func newUPSRuntime(globals *Globals) (*config.Config, *api.Client, string, error) {
+func newUPSRuntime(globals *Globals) (*api.Client, string, error) {
 	if globals == nil {
-		return nil, nil, "", fmt.Errorf("CLI configuration is unavailable")
+		return nil, "", fmt.Errorf("CLI configuration is unavailable")
 	}
 	if globals.Config == nil {
 		flags := config.Flags{
@@ -179,14 +179,14 @@ func newUPSRuntime(globals *Globals) (*config.Config, *api.Client, string, error
 		}
 		cfg, err := config.Load(flags)
 		if err != nil {
-			return nil, nil, "", fmt.Errorf("failed to load config: %w", err)
+			return nil, "", fmt.Errorf("failed to load config: %w", err)
 		}
 		globals.Config = cfg
 	}
 
 	upsConfig := globals.Config.UPS
 	if upsConfig.ClientID == "" || upsConfig.ClientSecret == "" {
-		return nil, nil, "", fmt.Errorf("UPS credentials not configured; set UPS_CLIENT_ID and UPS_CLIENT_SECRET or add them to the config file")
+		return nil, "", fmt.Errorf("UPS credentials not configured; set UPS_CLIENT_ID and UPS_CLIENT_SECRET or add them to the config file")
 	}
 	timeout := globals.Config.API.Timeout
 	if timeout <= 0 {
@@ -210,7 +210,7 @@ func newUPSRuntime(globals *Globals) (*config.Config, *api.Client, string, error
 	if locale == "" {
 		locale = "en_US"
 	}
-	return globals.Config, client, locale, nil
+	return client, locale, nil
 }
 
 func trackNumbers(ctx context.Context, client *api.Client, numbers []string, locale string) []api.TrackingResult {
