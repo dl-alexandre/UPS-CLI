@@ -7,8 +7,8 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/dl-alexandre/UPS-CLI/internal/cli"
-	fleetcmd "github.com/dl-alexandre/UPS-CLI/internal/fleetcmd"
 	"github.com/dl-alexandre/cli-tools/cache"
+	fleetcmd "github.com/dl-alexandre/cli-tools/command"
 	cliver "github.com/dl-alexandre/cli-tools/version"
 )
 
